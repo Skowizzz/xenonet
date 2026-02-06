@@ -24,34 +24,36 @@ class XenonetEngine {
     this.currentBestIndex = 0;
     this.bestGenome = null;
 
-    // Paramètres physiques ajustés pour un bon équilibre
+    // Paramètres physiques RÉALISTES basés sur la recherche Xenobot
     this.params = {
       adhesion: {
-        strength: 500.0,      // Force FORTE pour maintenir la cohésion comme dans voxcraft
-        range: 1.2,           // Portée réduite pour connexions locales seulement
-        breakThreshold: 2.0   // Seuil de rupture plus bas
+        strength: 120.0,      // RÉDUIT - Force d'adhésion plus douce (évite les oscillations)
+        range: 1.1,           // Portée optimale pour cellules de ~500μm
+        breakThreshold: 1.8,  // Seuil de rupture plus proche
+        damping: 0.6          // NOUVEAU - Amortissement pour stabiliser les liaisons
       },
       cilia: {
-        beatFrequency: 5.0,   // Hz - battement réaliste des cils
-        force: 0.8,           // Force faible mais suffisante
-        coordination: 0.7     // Meilleure coordination entre cellules voisines
+        beatFrequency: 2.5,   // Hz - fréquence réduite et réaliste
+        force: 0.3,           // Force réduite pour mouvement fluide
+        coordination: 0.85    // Coordination élevée pour vagues métachronales
       },
       cardiac: {
-        frequency: 1.5,       // Hz - fréquence plus rapide pour mouvement visible
-        amplitude: 0.5,       // Amplitude DOUBLÉE pour contractions plus fortes
-        synchronization: 0.8, // Synchronisation renforcée
-        refractory: 0.2       // Période réfractaire réduite pour plus de réactivité
+        frequency: 0.7,       // Hz - ~42 bpm, réaliste pour cellules cardiaques
+        amplitude: 0.25,      // Amplitude modérée pour contractions stables
+        synchronization: 0.9, // Synchronisation élevée comme in vivo
+        refractory: 0.5       // Période réfractaire réaliste (500ms)
       },
       mechanics: {
-        stiffness: 300.0,     // Rigidité élevée comme du caoutchouc (10^7 Pa réduit)
-        viscosity: 0.98,      // Viscosité très élevée pour stabilité
-        mass: 0.5,            // Masse réduite (cellules légères)
-        fluidDrag: 0.95       // Friction fluide élevée (milieu aqueux)
+        stiffness: 80.0,      // Rigidité réduite (cellules souples)
+        damping: 0.8,         // NOUVEAU - Amortissement critique
+        mass: 1.0,            // Masse normalisée
+        fluidDrag: 0.98,      // Traînée très élevée (Reynolds << 1)
+        maxForce: 40.0        // NOUVEAU - Limite les forces pour stabilité
       },
       environment: {
-        gravity: -0.5,        // Gravité TRÈS FAIBLE (milieu aqueux)
-        buoyancy: 0.45,       // Flottaison presque égale à la gravité
-        viscosity: 0.99       // Milieu très visqueux (eau)
+        gravity: -0.05,       // Gravité MINIMALE (cellules quasi-neutres)
+        buoyancy: 0.048,      // Flottabilité équilibrée
+        viscosity: 0.92       // Viscosité élevée mais pas excessive
       }
     };
 
@@ -839,7 +841,7 @@ class XenonetEngine {
       v.fz = 0;
     }
 
-    // Apply adhesion forces
+    // Apply adhesion forces WITH DAMPING for stability
     for (let i = 0; i < voxels.length; i++) {
       for (let j = i + 1; j < voxels.length; j++) {
         const v1 = voxels[i];
@@ -854,21 +856,51 @@ class XenonetEngine {
 
         const gridDist = this.getGridDistance(v1, v2);
 
+        // Seulement les voisins proches interagissent
         if (gridDist <= 1.5) {
-          let force = 0;
+          let springForce = 0;
+          const restLength = 1.0; // Distance de repos idéale
 
-          if (dist < 0.8) {
-            force = -this.params.adhesion.strength * 2.0 * (0.8 - dist);
+          // NOUVEAU : Force de ressort harmonique avec zone morte
+          if (dist < 0.6) {
+            // Répulsion forte pour éviter le chevauchement
+            springForce = -this.params.adhesion.strength * 3.0 * (0.6 - dist);
+          } else if (dist < 0.9) {
+            // Zone de compression douce
+            springForce = -this.params.adhesion.strength * 0.5 * (0.9 - dist);
+          } else if (dist < 1.1) {
+            // ZONE MORTE : pas de force entre 0.9 et 1.1 (position d'équilibre)
+            springForce = 0;
           } else if (dist < this.params.adhesion.range) {
-            force = this.params.adhesion.strength * (dist - 1.0);
+            // Extension élastique
+            springForce = this.params.adhesion.strength * 0.8 * (dist - 1.1);
           } else if (dist < this.params.adhesion.breakThreshold) {
-            force = this.params.adhesion.strength * 0.5 * (dist - this.params.adhesion.range);
+            // Force faible avant rupture
+            springForce = this.params.adhesion.strength * 0.2 * (dist - this.params.adhesion.range);
           }
 
-          if (force !== 0) {
-            const fx = force * dx / dist;
-            const fy = force * dy / dist;
-            const fz = force * dz / dist;
+          // NOUVEAU : Amortissement visqueux basé sur la vitesse relative
+          const dvx = v2.vx - v1.vx;
+          const dvy = v2.vy - v1.vy;
+          const dvz = v2.vz - v1.vz;
+
+          // Projection de la vitesse relative sur l'axe de connexion
+          const relativeVelocity = (dvx * dx + dvy * dy + dvz * dz) / dist;
+
+          // Force d'amortissement proportionnelle à la vitesse relative
+          const dampingForce = -this.params.adhesion.damping * relativeVelocity * 10.0;
+
+          // Force totale = ressort + amortissement
+          const totalForce = springForce + dampingForce;
+
+          // Limiter la force maximale pour éviter les instabilités
+          const clampedForce = Math.max(-this.params.mechanics.maxForce,
+                                        Math.min(this.params.mechanics.maxForce, totalForce));
+
+          if (Math.abs(clampedForce) > 0.001) {
+            const fx = clampedForce * dx / dist;
+            const fy = clampedForce * dy / dist;
+            const fz = clampedForce * dz / dist;
 
             v1.fx += fx;
             v1.fy += fy;
