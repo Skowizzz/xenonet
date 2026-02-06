@@ -1,6 +1,7 @@
 import React, { Suspense } from 'react';
 import Scene3D from './components/Scene3D';
 import ControlsFR from './components/ControlsFR';
+import FitnessHistory from './components/FitnessHistory';
 import useXenonetEngine from './hooks/useXenonetEngine';
 
 function App() {
@@ -25,6 +26,9 @@ function App() {
 
       {/* Interface utilisateur */}
       <ControlsFR />
+
+      {/* Historique de fitness en bas à droite */}
+      <FitnessHistory />
 
       {/* Overlay gradient pour l'effet visuel */}
       <div className="absolute inset-0 pointer-events-none">

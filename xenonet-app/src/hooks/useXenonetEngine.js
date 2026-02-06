@@ -5,6 +5,7 @@ const useXenonetEngine = () => {
   const engineRef = useRef(null);
   const animationFrameRef = useRef(null);
   const lastTimeRef = useRef(0);
+  const lastGenerationRef = useRef(0);
 
   const {
     setEngine,
@@ -93,11 +94,24 @@ const useXenonetEngine = () => {
       // Mettre à jour les stats
       if (engineRef.current) {
         const engine = engineRef.current;
+        const newBestFitness = engine.get_best_fitness();
+        const currentGen = engine.get_generation();
+
+        // Mettre à jour les stats générales
         updateStats({
-          generation: engine.get_generation(),
-          bestFitness: engine.get_best_fitness(),
+          generation: currentGen,
+          bestFitness: newBestFitness,
           voxelCount: engine.get_voxel_count()
         });
+
+        // Ajouter à l'historique si la fitness a changé ou si on change de génération
+        if (newBestFitness > 0 && (
+          newBestFitness !== useSimulationStore.getState().fitnessHistory[useSimulationStore.getState().fitnessHistory.length - 1] ||
+          currentGen !== lastGenerationRef.current
+        )) {
+          useSimulationStore.getState().addFitnessToHistory(newBestFitness);
+          lastGenerationRef.current = currentGen;
+        }
       }
 
       animationFrameRef.current = requestAnimationFrame(animate);

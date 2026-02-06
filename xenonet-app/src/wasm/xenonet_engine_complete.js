@@ -37,10 +37,10 @@ class XenonetEngine {
         coordination: 0.7     // Meilleure coordination entre cellules voisines
       },
       cardiac: {
-        frequency: 1.0,       // Hz - fréquence cardiaque réaliste
-        amplitude: 0.25,      // Amplitude plus forte pour mouvement visible
-        synchronization: 0.5, // Synchronisation moyenne
-        refractory: 0.3
+        frequency: 1.5,       // Hz - fréquence plus rapide pour mouvement visible
+        amplitude: 0.5,       // Amplitude DOUBLÉE pour contractions plus fortes
+        synchronization: 0.8, // Synchronisation renforcée
+        refractory: 0.2       // Période réfractaire réduite pour plus de réactivité
       },
       mechanics: {
         stiffness: 300.0,     // Rigidité élevée comme du caoutchouc (10^7 Pa réduit)
@@ -426,54 +426,164 @@ class XenonetEngine {
   }
 
   applyCardiacForces(voxel, state, phaseOffset) {
+    // NOUVELLE IMPLÉMENTATION : Contractions volumétriques réalistes
     const cardiacTime = this.time * this.params.cardiac.frequency;
     const phase = cardiacTime * 2 * Math.PI + phaseOffset + state.phase;
 
-    const contraction = Math.sin(phase);
+    // Cycle cardiaque complet : contraction (systole) et relaxation (diastole)
+    const contractionCycle = Math.sin(phase);
 
-    if (contraction > 0.8 && this.time - state.lastBeat > this.params.cardiac.refractory) {
-      state.lastBeat = this.time;
+    // Stocker l'état de contraction pour l'utiliser dans les forces d'adhésion
+    state.contractionAmount = contractionCycle;
 
-      const contractionForce = this.params.cardiac.amplitude * 8.0 * state.energy;
+    // Force de contraction volumétrique basée sur le cycle
+    const baseContractionForce = this.params.cardiac.amplitude * 15.0 * state.energy;
 
-      // Push neighbors during contraction
+    // Phase 1: CONTRACTION (systole) - Les cellules se rapprochent
+    if (contractionCycle > 0.3) {
+      const contractionStrength = (contractionCycle - 0.3) / 0.7; // Normaliser entre 0 et 1
+
+      // Tirer les voisins vers le centre (contraction volumétrique)
       for (let neighbor of state.neighbors) {
         const dx = neighbor.x - voxel.x;
         const dy = neighbor.y - voxel.y;
         const dz = neighbor.z - voxel.z;
         const dist = Math.sqrt(dx*dx + dy*dy + dz*dz);
 
-        if (dist > 0.001) {
-          const pushX = (dx / dist) * contractionForce;
-          const pushY = (dy / dist) * contractionForce;
-          const pushZ = (dz / dist) * contractionForce;
+        if (dist > 0.001 && dist < 2.0) {
+          // Force d'attraction pendant la contraction
+          const attractionForce = baseContractionForce * contractionStrength * (1.0 - dist/2.0);
 
-          neighbor.fx += pushX;
-          neighbor.fy += pushY;
-          neighbor.fz += pushZ;
+          // Tirer le voisin vers cette cellule
+          const pullX = -(dx / dist) * attractionForce;
+          const pullY = -(dy / dist) * attractionForce;
+          const pullZ = -(dz / dist) * attractionForce;
 
-          voxel.fx -= pushX * 0.3;
-          voxel.fy -= pushY * 0.3;
-          voxel.fz -= pushZ * 0.3;
+          neighbor.fx += pullX * 0.4;
+          neighbor.fy += pullY * 0.4;
+          neighbor.fz += pullZ * 0.4;
+
+          // Réaction opposée sur cette cellule (conservation du momentum)
+          voxel.fx -= pullX * 0.4;
+          voxel.fy -= pullY * 0.4;
+          voxel.fz -= pullZ * 0.4;
+        }
+      }
+
+      // Propagation de l'onde de contraction
+      if (contractionCycle > 0.7 && this.time - state.lastBeat > this.params.cardiac.refractory) {
+        state.lastBeat = this.time;
+
+        // Propager l'onde aux cellules cardiaques voisines
+        for (let neighbor of state.neighbors) {
+          const nState = this.cellStates.get(neighbor);
+          if (nState && (neighbor.type === 1 || neighbor.type === 2)) {
+            // Délai de propagation basé sur la distance
+            const dx = neighbor.x - voxel.x;
+            const dy = neighbor.y - voxel.y;
+            const dz = neighbor.z - voxel.z;
+            const dist = Math.sqrt(dx*dx + dy*dy + dz*dz);
+
+            // Ajuster la phase du voisin avec un délai
+            const propagationDelay = dist * 0.1;
+            nState.phase = Math.min(nState.phase + propagationDelay, state.phase);
+          }
         }
       }
     }
 
-    // Synchronize with neighbors
+    // Phase 2: RELAXATION (diastole) - Les cellules se repoussent légèrement
+    else if (contractionCycle < -0.3) {
+      const relaxationStrength = -(contractionCycle + 0.3) / 0.7; // Normaliser entre 0 et 1
+
+      // Pousser légèrement les voisins (relaxation volumétrique)
+      for (let neighbor of state.neighbors) {
+        const dx = neighbor.x - voxel.x;
+        const dy = neighbor.y - voxel.y;
+        const dz = neighbor.z - voxel.z;
+        const dist = Math.sqrt(dx*dx + dy*dy + dz*dz);
+
+        if (dist > 0.001 && dist < 1.5) {
+          // Force de répulsion pendant la relaxation (plus faible que la contraction)
+          const pushForce = baseContractionForce * relaxationStrength * 0.3 * (1.0 - dist/1.5);
+
+          // Pousser le voisin
+          const pushX = (dx / dist) * pushForce;
+          const pushY = (dy / dist) * pushForce;
+          const pushZ = (dz / dist) * pushForce;
+
+          neighbor.fx += pushX * 0.2;
+          neighbor.fy += pushY * 0.2;
+          neighbor.fz += pushZ * 0.2;
+
+          // Réaction opposée
+          voxel.fx -= pushX * 0.2;
+          voxel.fy -= pushY * 0.2;
+          voxel.fz -= pushZ * 0.2;
+        }
+      }
+    }
+
+    // Coordination des contractions entre cellules cardiaques adjacentes
+    // Créer une onde de contraction cohérente
     let avgPhase = state.phase;
     let count = 1;
 
     for (let neighbor of state.neighbors) {
-      if (neighbor.type === 1 || neighbor.type === 2) {
-        const nState = this.cellStates.get(neighbor);
-        if (nState) {
-          avgPhase += nState.phase;
-          count++;
+      const nState = this.cellStates.get(neighbor);
+      if (nState && (neighbor.type === 1 || neighbor.type === 2)) {
+        // Les cellules du même type se synchronisent plus fortement
+        const syncStrength = (neighbor.type === voxel.type) ? 0.1 : 0.05;
+        const phaseDiff = nState.phase - state.phase;
+
+        // Ajustement progressif de la phase pour synchronisation
+        if (Math.abs(phaseDiff) > 0.1 && Math.abs(phaseDiff) < Math.PI) {
+          state.phase += phaseDiff * syncStrength;
         }
+
+        avgPhase += nState.phase;
+        count++;
       }
     }
 
-    state.phase += (avgPhase / count - state.phase) * this.params.cardiac.synchronization * 0.01;
+    // Moyenne pondérée pour une synchronisation douce
+    if (count > 1) {
+      avgPhase /= count;
+      state.phase = state.phase * 0.9 + avgPhase * 0.1;
+    }
+
+    // Génération d'un mouvement directionnel pendant les contractions
+    // Les contractions asymétriques créent une propulsion
+    if (Math.abs(contractionCycle) > 0.5) {
+      // Direction préférentielle basée sur la configuration des voisins
+      let dirX = 0, dirY = 0, dirZ = 0;
+      let cardiacNeighbors = 0;
+
+      for (let neighbor of state.neighbors) {
+        if (neighbor.type === 1 || neighbor.type === 2) {
+          const dx = neighbor.x - voxel.x;
+          const dy = neighbor.y - voxel.y;
+          const dz = neighbor.z - voxel.z;
+
+          // Créer une direction préférentielle basée sur l'arrangement
+          dirX += dx;
+          dirY += dy;
+          dirZ += dz;
+          cardiacNeighbors++;
+        }
+      }
+
+      if (cardiacNeighbors > 0) {
+        // Normaliser et appliquer une force directionnelle
+        const dirMag = Math.sqrt(dirX*dirX + dirY*dirY + dirZ*dirZ);
+        if (dirMag > 0.001) {
+          const propulsionForce = baseContractionForce * 0.2 * Math.abs(contractionCycle);
+          voxel.fx -= (dirX / dirMag) * propulsionForce;
+          voxel.fy -= (dirY / dirMag) * propulsionForce;
+          voxel.fz -= (dirZ / dirMag) * propulsionForce;
+        }
+      }
+    }
   }
 
   updatePositions(dt) {
